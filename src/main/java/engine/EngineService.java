@@ -45,9 +45,9 @@ public class EngineService {
     private static final class CachedDef {
         final Supplier<i.Sequence> factory;   // builds a fresh generic instance
         final String description;
-        final List<PathValue> fixups;
+        final List<String> fixups;                // APL lines
         volatile long lastAccessMs = System.currentTimeMillis();   // reset on each access; drives the idle TTL
-        CachedDef(Supplier<i.Sequence> factory, String description, List<PathValue> fixups) {
+        CachedDef(Supplier<i.Sequence> factory, String description, List<String> fixups) {
             this.factory = factory;
             this.description = description;
             this.fixups = fixups;
@@ -74,19 +74,17 @@ public class EngineService {
         final ParserSequence root = def.rootSequence();
         Supplier<i.Sequence> factory = () -> WindGeneric.build(root);
 
-        List<PathValue> fixups = meta.fixups != null ? meta.fixups : List.of();
+        List<String> fixups = meta.getFixups() != null ? meta.getFixups() : List.of();
+        CachedDef cd = new CachedDef(factory, meta.description, fixups);
         if (!fixups.isEmpty()) {
-            // fail-fast: validate every fixup path against a sample instance now, not at generate time.
-            i.Sequence sample = factory.get();
-            for (PathValue f : fixups) {
-                try {
-                    PathResolver.validate(sample, f.path);
-                } catch (RuntimeException e) {
-                    throw new IllegalArgumentException("invalid fixup path '" + f.path + "': " + e.getMessage());
-                }
+            // fail-fast: apply the fixups to a minimal sample now, not at generate time.
+            try {
+                Apl.apply(minimal(cd), fixups, () -> minimal(cd), this::initialize);
+            } catch (Apl.AplException | PathResolver.PathException e) {
+                throw new IllegalArgumentException("invalid fixups: " + e.getMessage());
             }
         }
-        return new CachedDef(factory, meta.description, fixups);
+        return cd;
     }
 
     public List<Loaded> loaded() {
@@ -120,28 +118,69 @@ public class EngineService {
 
     /** Converts a payload using the definition identified by engineId. The caller says which (no routing). */
     public EngineResult convert(String engineId, byte[] payload, boolean binaryIn, String from, String to) {
+        return convert(engineId, payload, binaryIn, from, to, false);
+    }
+
+    /**
+     * Converts between UPER, WER, JER, XER and APL (raw APL text: rebuilt over minimal on input). With {@code withApl}
+     * the raw APL of the message comes along with the output.
+     */
+    public EngineResult convert(String engineId, byte[] payload, boolean binaryIn, String from, String to, boolean withApl) {
         CachedDef cd = access(engineId);
         if (cd == null)
             return EngineResult.engineNotFound(engineId);
-        Encoding fromEnc = encoding(from);
-        Encoding toEnc = encoding(to);
-        if (fromEnc == null || toEnc == null)
+        boolean aplIn = isApl(from), aplOut = isApl(to);
+        Encoding fromEnc = aplIn ? null : encoding(from);
+        Encoding toEnc = aplOut ? null : encoding(to);
+        if ((!aplIn && fromEnc == null) || (!aplOut && toEnc == null))
             return EngineResult.decodeError("unsupported format conversion: " + from + " -> " + to);
         try {
-            Payload in = binaryIn
-                    ? Payload.create(payload, fromEnc)
-                    : Payload.create(new String(payload, StandardCharsets.UTF_8), fromEnc);
-            i.Sequence seq = cd.factory.get();
-            try {
-                seq = mapp.get().decode(seq, in);
-            } catch (WindException | RuntimeException e) {
-                return EngineResult.decodeError(decodeFailure(cd, in, fromEnc, e));
+            i.Sequence seq;
+            if (aplIn) {
+                if (binaryIn)
+                    return EngineResult.decodeError("APL is text, not binary");
+                Apl.Result r = Apl.apply(minimal(cd), Apl.split(new String(payload, StandardCharsets.UTF_8)),
+                        () -> minimal(cd), this::initialize);
+                seq = r.message();
+                checkExtensions(r, toEnc);
+            } else {
+                Payload in = binaryIn
+                        ? Payload.create(payload, fromEnc)
+                        : Payload.create(new String(payload, StandardCharsets.UTF_8), fromEnc);
+                seq = cd.factory.get();
+                try {
+                    seq = mapp.get().decode(seq, in);
+                } catch (WindException | RuntimeException e) {
+                    return EngineResult.decodeError(decodeFailure(cd, in, fromEnc, e));
+                }
             }
-            Payload out = mapp.get().encode(seq, toEnc);
-            return EngineResult.ok(format(out, toEnc));
+            return output(seq, toEnc, withApl);
+        } catch (Apl.AplException e) {
+            return EngineResult.aplError(e);
         } catch (WindException | RuntimeException e) {
             return EngineResult.decodeError(clean(e));
         }
+    }
+
+    /** The message in {@code enc} (null = APL), plus its raw APL when asked. */
+    private EngineResult output(i.Sequence seq, Encoding enc, boolean withApl) throws WindException {
+        if (enc == null)
+            return EngineResult.ok(AplEncoder.text(seq));
+        String data = format(mapp.get().encode(seq, enc), enc);
+        return EngineResult.ok(data, withApl ? AplEncoder.text(seq) : null);
+    }
+
+    /**
+     * Unknown extensions added by APL keep the bytes of the encoding they came in (an open type): they can only be
+     * written back in that encoding. JER/XER cannot carry them (as when decoding: they are left out).
+     */
+    private static void checkExtensions(Apl.Result r, Encoding to) {
+        if (to == null || r.extensionEncodings().isEmpty() || !(to == Encoding.UPER || to == Encoding.WER))
+            return;
+        for (Encoding e : r.extensionEncodings())
+            if (e != to)
+                throw new PathResolver.PathException("the message has an unknown extension in " + AplEncoder.prefix(e)
+                        + ": it cannot be written as " + to);
     }
 
     /**
@@ -286,39 +325,72 @@ public class EngineService {
 
     // ---------------- generate ----------------
 
-    /** Generates a sample; applies sticky fixups, then one-shot overrides (overrides win on conflict). */
+    /**
+     * Generates a message: the base ({@code minimal}/{@code random}/{@code full}, or a payload to modify), then the
+     * sticky fixups (not over a payload), then the one-shot overrides (APL lines; they win over the fixups).
+     */
     public EngineResult generate(String engineId, GenerateOptions opts) {
         CachedDef cd = access(engineId);
         if (cd == null)
             return EngineResult.engineNotFound(engineId);
         try {
-            Encoding enc = encoding(opts.format);
-            if (enc == null)
+            boolean aplOut = isApl(opts.format);
+            Encoding enc = aplOut ? null : encoding(opts.format);
+            if (!aplOut && enc == null)
                 enc = Encoding.UPER;
+            String base = opts.base != null && !opts.base.isBlank() ? opts.base.trim()
+                    : opts.content != null && !opts.content.isBlank() ? opts.content.trim() : "minimal";
             i.Sequence seq = cd.factory.get();
-            String content = opts.content == null ? "MINIMAL" : opts.content.trim().toUpperCase(java.util.Locale.ROOT);
-            switch (content) {
-                case "MINIMAL" -> seq = mapp.get().initialize(seq);
-                case "RANDOM" -> seq = mapp.get().randomize(seq, RandomSize.SMALL);
-                case "FULL" -> new a.codecs.RandomDecoder(RandomSize.SMALL).full(true).get(seq);
+            boolean payloadBase = false;
+            switch (base.toLowerCase(java.util.Locale.ROOT)) {
+                case "minimal" -> seq = mapp.get().initialize(seq);
+                case "random" -> seq = mapp.get().randomize(seq, RandomSize.SMALL);
+                case "full" -> new a.codecs.RandomDecoder(RandomSize.SMALL).full(true).get(seq);
                 default -> {
-                    return EngineResult.decodeError("content must be MINIMAL, RANDOM or FULL, got '" + opts.content + "'");
+                    seq = decodeBase(cd, base);
+                    payloadBase = true;
                 }
             }
-            applyAll(seq, cd.fixups);            // sticky
-            applyOverrides(seq, opts.overrides); // one-shot (override the fixups if same path)
-            Payload payload = mapp.get().encode(seq, enc);
-            return EngineResult.ok(format(payload, enc));
+            if (!payloadBase)
+                seq = Apl.apply(seq, cd.fixups, () -> minimal(cd), this::initialize).message();   // sticky
+            Apl.Result r = Apl.apply(seq, opts.getOverrides(), () -> minimal(cd), this::initialize);  // one-shot
+            checkExtensions(r, enc);
+            return output(r.message(), enc, opts.withApl);
+        } catch (Apl.AplException e) {
+            return EngineResult.aplError(e);
         } catch (WindException | RuntimeException e) {
             return EngineResult.decodeError(clean(e));
         }
     }
 
-    private void applyAll(i.Sequence seq, List<PathValue> pvs) {
-        if (pvs == null)
-            return;
-        for (PathValue pv : pvs)
-            PathResolver.apply(seq, pv.path, pv.value, this::initialize);
+    /** A payload base with its encoding prefix ({@code uper:0202…}), decoded. */
+    private i.Sequence decodeBase(CachedDef cd, String base) throws WindException {
+        int colon = base.indexOf(':');
+        String prefix = colon < 0 ? "" : base.substring(0, colon).trim().toLowerCase(java.util.Locale.ROOT);
+        Encoding enc = switch (prefix) {
+            case "uper" -> Encoding.UPER;
+            case "wer" -> Encoding.WER;
+            case "jer" -> Encoding.JSON;
+            case "xer" -> Encoding.XML;
+            case "aper" -> throw new PathResolver.PathException("APER is not supported yet");
+            default -> throw new PathResolver.PathException("base must be minimal, random, full or a payload with its "
+                    + "encoding prefix (uper:, wer:, jer:, xer:), got '" + (base.length() > 40 ? base.substring(0, 40) + "…" : base) + "'");
+        };
+        Payload in = Payload.create(base.substring(colon + 1).trim(), enc);
+        try {
+            return mapp.get().decode(cd.factory.get(), in);
+        } catch (WindException | RuntimeException e) {
+            throw new PathResolver.PathException("the base payload does not decode: " + decodeFailure(cd, in, enc, e));
+        }
+    }
+
+    /** A fresh message with minimal values (the base raw APL rebuilds on). */
+    private i.Sequence minimal(CachedDef cd) {
+        try {
+            return mapp.get().initialize(cd.factory.get());
+        } catch (WindException e) {
+            throw new PathResolver.PathException("cannot build a minimal message: " + clean(e));
+        }
     }
 
     /** The set paths of the message matching {@code query} (fields, CHOICE alternatives, named values). */
@@ -331,27 +403,6 @@ public class EngineService {
             return EngineResult.ok(SchemaPaths.find(seq, query));
         } catch (WindException | RuntimeException e) {
             return EngineResult.decodeError(clean(e));
-        }
-    }
-
-    /** Applies every override and reports all failing ones at once (so a caller fixes them in one retry). */
-    private void applyOverrides(i.Sequence seq, List<PathValue> pvs) {
-        if (pvs == null)
-            return;
-        List<String> errors = new java.util.ArrayList<>();
-        for (PathValue pv : pvs) {
-            try {
-                PathResolver.apply(seq, pv.path, pv.value, this::initialize);
-            } catch (PathResolver.PathException e) {
-                errors.add(e.getMessage());
-            }
-        }
-        if (errors.size() == 1)
-            throw new PathResolver.PathException(errors.get(0));
-        if (!errors.isEmpty()) {
-            StringBuilder sb = new StringBuilder(errors.size() + " of " + pvs.size() + " set lines failed (the others are fine):");
-            for (int k = 0; k < errors.size(); k++) sb.append("\n").append(k + 1).append(". ").append(errors.get(k));
-            throw new PathResolver.PathException(sb.toString());
         }
     }
 
@@ -387,6 +438,10 @@ public class EngineService {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private static boolean isApl(String format) {
+        return format != null && format.trim().equalsIgnoreCase("APL");
     }
 
     private static Encoding encoding(String format) {

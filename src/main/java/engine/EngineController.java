@@ -45,17 +45,18 @@ public class EngineController {
         }
     }
 
-    /** Convert a payload (binary UPER via octet-stream, or hex/json/xml text). Typed result. */
+    /** Convert a payload (binary UPER via octet-stream, or hex/json/xml/APL text). Typed result; {@code withApl} adds the raw APL. */
     @PostMapping("/convert")
     public ResponseEntity<?> convert(
             @RequestHeader("X-Engine-Id") String engineId,
             @RequestParam String from,
             @RequestParam String to,
+            @RequestParam(defaultValue = "false") boolean withApl,
             @RequestHeader(value = "Content-Type", required = false) String contentType,
             @RequestHeader(value = "Accept", required = false) String accept,
             @RequestBody byte[] payload) {
         boolean binaryIn = contentType != null && contentType.toLowerCase().contains("octet-stream");
-        EngineResult r = engine.convert(engineId, payload, binaryIn, from, to);
+        EngineResult r = engine.convert(engineId, payload, binaryIn, from, to, withApl);
         return respond(r, to, wantsBinary(accept));
     }
 
@@ -73,7 +74,7 @@ public class EngineController {
         return ResponseEntity.ok(engine.diagnose(engineId, payload, binaryIn, from));
     }
 
-    /** Generate a sample. Body = GenerateOptions (format/minimal/size/overrides). Typed result. */
+    /** Generate a message. Body = GenerateOptions (format, base, overrides as APL lines, withApl). Typed result. */
     @PostMapping("/generate")
     public ResponseEntity<?> generate(
             @RequestHeader("X-Engine-Id") String engineId,

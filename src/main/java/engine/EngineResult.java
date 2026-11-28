@@ -6,7 +6,11 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * Typed result of a convert/generate, serialized as the response body. Carries no wind types, so the
  * caller (the hub) reacts without knowing V2X.
  *
- * {"status":"ok","data":...} | {"status":"engineNotFound","engineId":"..."} | {"status":"decodeError","error":...}
+ * {"status":"ok","data":...,"apl":...?} | {"status":"engineNotFound","engineId":"..."}
+ * | {"status":"decodeError","error":...,"errors":[{line,message}]?}
+ *
+ * {@code apl} = the raw APL of the message (only when asked: {@code withApl}). {@code errors} = the failing APL lines
+ * (overrides, or the lines of an APL input), each with its 1-based line number; {@code error} sums them up.
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class EngineResult {
@@ -15,6 +19,8 @@ public class EngineResult {
     private String data;
     private String engineId;
     private String error;
+    private String apl;
+    private java.util.List<Apl.LineError> errors;
 
     public static EngineResult ok(String data) {
         EngineResult r = new EngineResult();
@@ -28,6 +34,19 @@ public class EngineResult {
         EngineResult r = new EngineResult();
         r.status = "engineNotFound";
         r.engineId = engineId;
+        return r;
+    }
+
+    public static EngineResult ok(String data, String apl) {
+        EngineResult r = ok(data);
+        r.apl = apl;
+        return r;
+    }
+
+    /** Failing APL lines: all of them, with their line numbers. */
+    public static EngineResult aplError(Apl.AplException e) {
+        EngineResult r = decodeError(e.getMessage());
+        r.errors = e.errors;
         return r;
     }
 
@@ -45,4 +64,6 @@ public class EngineResult {
     public String getData() { return data; }
     public String getEngineId() { return engineId; }
     public String getError() { return error; }
+    public String getApl() { return apl; }
+    public java.util.List<Apl.LineError> getErrors() { return errors; }
 }

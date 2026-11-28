@@ -29,8 +29,8 @@ final class PathResolver {
 
     private static final class Step {
         final String name;
-        final int index;   // -1 if no [n]
-        Step(String name, int index) { this.name = name; this.index = index; }
+        final int[] indexes;   // [n][m]... (a list of lists); empty if none
+        Step(String name, int[] indexes) { this.name = name; this.indexes = indexes; }
     }
 
     /** Navigate the path and throw if it cannot be resolved (no value set). */
@@ -49,6 +49,77 @@ final class PathResolver {
         setLeaf(leaf, value, path, init);
     }
 
+    /** Navigate the path (with its side effects: what it names becomes present) and return the element there. */
+    static i.Element navigate(i.Element root, String path, Consumer<i.Element> init) {
+        return navigate(root, parse(path), init);
+    }
+
+    /**
+     * For REMOVE: the exact path (field names as the definition spells them) of what {@code path} names, without
+     * changing anything; {@code null} when it is not there (an absent field, an unselected alternative, an index
+     * past the end: nothing to remove). Only an OPTIONAL field (or extension addition) or a list item can be removed.
+     */
+    static String locateRemovable(i.Element root, String path) {
+        List<Step> steps = parse(path);
+        i.Element cur = root;
+        StringBuilder canon = new StringBuilder();
+        for (int s = 0; s < steps.size(); s++) {
+            Step step = steps.get(s);
+            boolean last = s == steps.size() - 1;
+            if (canon.length() > 0) canon.append('.');
+            if (cur instanceof i.Choice) {
+                i.Choice<?> cho = (i.Choice<?>) cur;
+                i.Field[] fields = cho.getFields();
+                int j = indexOf(fields, step.name);
+                if (j < 0)
+                    throw new PathException("CHOICE alternative '" + step.name + "' not found" + didYouMean(step.name, fieldNames(fields))
+                            + "; alternatives: " + names(fields));
+                canon.append(fields[j].getFieldName());
+                if (last && step.indexes.length == 0)
+                    throw new PathException("'" + path + "' is a CHOICE alternative: it cannot be removed, choose another one");
+                if (cho.getChoiceIndex() != j)
+                    return null;
+                cur = cho.getElement();
+            } else if (cur instanceof i.Sequence) {
+                i.Sequence<?> seq = (i.Sequence<?>) cur;
+                i.Field[] fields = new i.Field[seq.length()];
+                for (int k = 0; k < fields.length; k++) fields[k] = seq.field(k);
+                int j = indexOf(fields, step.name);
+                if (j < 0)
+                    throw new PathException("field '" + step.name + "' not found" + didYouMean(step.name, fieldNames(fields))
+                            + "; fields here: " + names(fields));
+                i.Field f = fields[j];
+                canon.append(f.getFieldName());
+                if (last && step.indexes.length == 0 && !f.isOptional() && f.extGroup() == 0)
+                    throw new PathException("'" + path + "' is mandatory: it cannot be removed");
+                if (!f.isPresent())
+                    return null;
+                if (last && step.indexes.length == 0)
+                    return canon.toString();
+                cur = f.getElement();
+            } else {
+                throw new PathException("'" + step.name + "' cannot go under " + kind(cur) + " value (it has no fields)");
+            }
+            for (int x = 0; x < step.indexes.length; x++) {
+                int index = step.indexes[x];
+                if (!(cur instanceof i.SequenceOf))
+                    throw new PathException("index [" + index + "] on non-SEQUENCE OF at '" + step.name + "'");
+                i.SequenceOf<?, ?> list = (i.SequenceOf<?, ?>) cur;
+                canon.append('[').append(index).append(']');
+                if (index >= list.getSize())
+                    return null;
+                if (last && x == step.indexes.length - 1) {
+                    if (list.getSize() - 1 < list.min())
+                        throw new PathException("'" + step.name + "' takes at least " + list.min() + " items: "
+                                + "item [" + index + "] cannot be removed");
+                    return canon.toString();
+                }
+                cur = list.getElement(index);
+            }
+        }
+        return canon.toString();
+    }
+
     private static List<Step> parse(String path) {
         if (path == null || path.isBlank())
             throw new PathException("empty path");
@@ -57,19 +128,17 @@ final class PathResolver {
             String seg = raw.trim();
             if (seg.isEmpty())
                 throw new PathException("empty step in path '" + path + "'");
-            int index = -1;
+            List<Integer> idx = new ArrayList<>();
             int br = seg.indexOf('[');
             if (br >= 0) {
-                if (!seg.endsWith("]"))
-                    throw new PathException("malformed index in '" + seg + "'");
-                try {
-                    index = Integer.parseInt(seg.substring(br + 1, seg.length() - 1).trim());
-                } catch (NumberFormatException e) {
-                    throw new PathException("non-numeric index in '" + seg + "'");
-                }
+                String rest = seg.substring(br);
+                if (!rest.matches("(\\[\\s*\\d+\\s*\\])+"))
+                    throw new PathException("malformed index in '" + seg + "' (an item is [n], e.g. 'list[0]' or 'matrix[0][1]')");
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[\\s*(\\d+)\\s*\\]").matcher(rest);
+                while (m.find()) idx.add(Integer.parseInt(m.group(1)));
                 seg = seg.substring(0, br).trim();
             }
-            steps.add(new Step(seg, index));
+            steps.add(new Step(seg, idx.stream().mapToInt(Integer::intValue).toArray()));
         }
         return steps;
     }
@@ -78,16 +147,16 @@ final class PathResolver {
         i.Element cur = root;
         for (Step step : steps) {
             cur = descend(cur, step.name, init);
-            if (step.index >= 0) {
+            for (int index : step.indexes) {
                 if (!(cur instanceof i.SequenceOf))
-                    throw new PathException("index [" + step.index + "] on non-SEQUENCE OF at '" + step.name + "'");
+                    throw new PathException("index [" + index + "] on non-SEQUENCE OF at '" + step.name + "'");
                 i.SequenceOf<?, ?> list = (i.SequenceOf<?, ?>) cur;
-                if (step.index >= list.max())
-                    throw new PathException("index [" + step.index + "] out of range at '" + step.name
+                if (index >= list.max())
+                    throw new PathException("index [" + index + "] out of range at '" + step.name
                             + "' (at most " + list.max() + " items)");
                 int before = list.getSize();
-                cur = list.getElement(step.index);            // creates the items up to index
-                for (int k = before; k <= step.index; k++)
+                cur = list.getElement(index);            // creates the items up to index
+                for (int k = before; k <= index; k++)
                     init.accept(list.getElement(k));
             }
         }
@@ -146,14 +215,25 @@ final class PathResolver {
         } else if (leaf instanceof i.Integer) {
             ((i.Integer<?>) leaf).setValue(integerValue((i.Integer<?>) leaf, value, path));
         } else if (leaf instanceof i.Boolean) {
-            ((i.Boolean) leaf).setValue(value instanceof java.lang.Boolean ? (java.lang.Boolean) value
-                    : java.lang.Boolean.parseBoolean(value.toString()));
+            ((i.Boolean) leaf).setValue(booleanValue(value, path));
+        } else if (leaf instanceof i.Null) {
+            if (!"NULL".equalsIgnoreCase(value.toString().trim()))
+                throw new PathException("'" + path + "' is NULL: its only value is NULL, got '" + value + "'");
+        } else if (leaf instanceof i.Sequence && "{}".equals(value.toString().trim())) {
+            // present (the path made it so), with nothing else set
+        } else if (leaf instanceof i.SequenceOf && "[]".equals(value.toString().trim())) {
+            int n = ((i.SequenceOf<?, ?>) leaf).getSize();
+            if (n > 0)
+                throw new PathException("'" + path + "' already has " + n + " items: take them out with '" + path
+                        + "[n] REMOVE'");
         } else if (leaf instanceof i.Enumerated) {
             setEnumerated((i.Enumerated<?>) leaf, value, path);
         } else if (leaf instanceof i.Text) {
             ((i.Text) leaf).setValue(value.toString());
         } else if (leaf instanceof i.Double && leaf instanceof i.Value) {
             setReal((i.Double<?>) leaf, value, path);
+        } else if (leaf instanceof i.Float && leaf instanceof i.Value) {
+            ((i.Value) leaf).longValue(asLong(value, path));
         } else if (leaf instanceof i.BitString) {
             setBits((i.BitString<?>) leaf, value.toString().trim(), path);
         } else if (leaf instanceof i.OctetString) {
@@ -162,6 +242,15 @@ final class PathResolver {
             throw new PathException("'" + path + "' is a " + (leaf instanceof i.Sequence ? "SEQUENCE" : "list")
                     + ", not a single value: set its fields ('" + path + (leaf instanceof i.Sequence ? ".<field>" : "[0]...") + "=...')");
         }
+    }
+
+    /** {@code TRUE} / {@code FALSE} (any case). */
+    private static boolean booleanValue(Object value, String path) {
+        if (value instanceof java.lang.Boolean) return (java.lang.Boolean) value;
+        String v = value.toString().trim();
+        if (v.equalsIgnoreCase("true")) return true;
+        if (v.equalsIgnoreCase("false")) return false;
+        throw new PathException("'" + path + "' is a BOOLEAN: TRUE or FALSE, got '" + v + "'");
     }
 
     /** By identifier (as JER shows it, e.g. {@code passengerCar}) or by number. */
