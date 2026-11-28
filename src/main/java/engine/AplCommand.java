@@ -11,7 +11,7 @@ package engine;
  * Reserved words are upper case: ASN.1 field and value names start with a lower-case letter (X.680), so they
  * cannot clash. Paths never contain {@code =}, spaces or quotes, so the first {@code =} ends the path.
  */
-final class AplLine {
+final class AplCommand {
 
     enum Op { SET, REMOVE, EXTENSION }
 
@@ -20,15 +20,15 @@ final class AplLine {
     final String value;     // SET: the value (unquoted and unescaped when quoted); EXTENSION: "uper:…"
     final boolean quoted;   // SET: the value was written between quotes (a text)
 
-    private AplLine(Op op, String path, String value, boolean quoted) {
+    private AplCommand(Op op, String path, String value, boolean quoted) {
         this.op = op;
         this.path = path;
         this.value = value;
         this.quoted = quoted;
     }
 
-    static AplLine set(String path, String value, boolean quoted) {
-        return new AplLine(Op.SET, path, value, quoted);
+    static AplCommand set(String path, String value, boolean quoted) {
+        return new AplCommand(Op.SET, path, value, quoted);
     }
 
     /** True for lines that carry no command (empty, or a {@code #} comment). */
@@ -38,7 +38,7 @@ final class AplLine {
     }
 
     /** Parses one non-blank command. Throws {@link PathResolver.PathException} with a readable message. */
-    static AplLine parse(String line) {
+    static AplCommand parse(String line) {
         String t = line.trim();
         int eq = t.indexOf('=');
         if (eq >= 0) {
@@ -58,11 +58,11 @@ final class AplLine {
         if (w.length == 1 && w[0].equals("EXTENSION"))
             throw new PathResolver.PathException("EXTENSION needs the extension's bytes, e.g. 'EXTENSION uper:0180a0'");
         if (w.length == 2 && w[0].equals("EXTENSION"))           // at the root
-            return new AplLine(Op.EXTENSION, "", w[1], false);
+            return new AplCommand(Op.EXTENSION, "", w[1], false);
         if (w.length == 2 && w[1].equals("REMOVE"))
-            return new AplLine(Op.REMOVE, w[0], null, false);
+            return new AplCommand(Op.REMOVE, w[0], null, false);
         if (w.length == 3 && w[1].equals("EXTENSION"))
-            return new AplLine(Op.EXTENSION, w[0], w[2], false);
+            return new AplCommand(Op.EXTENSION, w[0], w[2], false);
         if (w.length >= 2 && w[1].equalsIgnoreCase("REMOVE"))
             throw new PathResolver.PathException("reserved words are upper case: '" + w[0] + " REMOVE'");
         throw new PathResolver.PathException("expected 'path=value' or 'path REMOVE', got '" + t + "'");

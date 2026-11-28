@@ -17,5 +17,5 @@ public class LoadMetadata {
     public List<String> getFixups() { return fixups; }
 
     @JsonSetter("fixups")
-    public void setFixups(JsonNode n) { fixups = AplLines.from(n); }
+    public void setFixups(JsonNode n) { fixups = AplCommands.from(n); }
 }

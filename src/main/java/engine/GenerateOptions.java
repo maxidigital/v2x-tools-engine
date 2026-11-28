@@ -27,7 +27,7 @@ public class GenerateOptions {
     public List<String> getOverrides() { return overrides; }
 
     @JsonSetter("overrides")
-    public void setOverrides(JsonNode n) { overrides = AplLines.from(n); }
+    public void setOverrides(JsonNode n) { overrides = AplCommands.from(n); }
 
     public void overrides(List<String> lines) { overrides = lines == null ? new ArrayList<>() : lines; }
 }

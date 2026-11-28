@@ -59,12 +59,12 @@ final class Apl {
         List<LineError> errors = new ArrayList<>();
         for (int k = 0; k < lines.size(); k++) {
             String text = lines.get(k);
-            if (AplLine.isBlank(text))
+            if (AplCommand.isBlank(text))
                 continue;
             try {
                 if (text.indexOf('\n') >= 0)
                     throw new PathResolver.PathException("one command per line (a line break inside a text is \\n)");
-                AplLine line = AplLine.parse(text);
+                AplCommand line = AplCommand.parse(text);
                 switch (line.op) {
                     case SET -> PathResolver.apply(root, line.path, line.value, init);
                     case EXTENSION -> encodings.add(extension(root, line, init));
@@ -75,7 +75,7 @@ final class Apl {
             }
         }
         if (!errors.isEmpty())
-            throw new AplException(errors, (int) lines.stream().filter(l -> !AplLine.isBlank(l)).count());
+            throw new AplException(errors, (int) lines.stream().filter(l -> !AplCommand.isBlank(l)).count());
         return new Result(root, encodings);
     }
 
@@ -88,7 +88,7 @@ final class Apl {
 
     // ---- EXTENSION ----
 
-    private static Encoding extension(i.Sequence root, AplLine line, Consumer<i.Element> init) {
+    private static Encoding extension(i.Sequence root, AplCommand line, Consumer<i.Element> init) {
         i.Element target = line.path.isEmpty() ? root : PathResolver.navigate(root, line.path, init);
         if (!(target instanceof Extendable ext) || !(target instanceof i.Sequence))
             throw new PathResolver.PathException("'" + label(line.path) + "' is not an extensible SEQUENCE: it takes no EXTENSION");

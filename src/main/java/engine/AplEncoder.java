@@ -154,7 +154,7 @@ final class AplEncoder implements Encoder {
     @Override
     public void putText(i.Text t) throws WindException {
         Constraints.text(t);
-        line(AplLine.quote(t.getValue()));
+        line(AplCommand.quote(t.getValue()));
     }
 
     static String prefix(Encoding enc) {

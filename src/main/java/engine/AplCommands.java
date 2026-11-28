@@ -8,9 +8,9 @@ import java.util.List;
  * Fixups and overrides are APL lines ({@code ["header.messageId=2", ...]}). The older {@code [{path, value}]} form is
  * still read (saved definitions and API clients written before APL) and becomes {@code path=value}.
  */
-final class AplLines {
+final class AplCommands {
 
-    private AplLines() {}
+    private AplCommands() {}
 
     static List<String> from(JsonNode n) {
         List<String> out = new ArrayList<>();
