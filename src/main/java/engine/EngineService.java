@@ -116,52 +116,6 @@ public class EngineService {
 
     // ---------------- convert ----------------
 
-    /** Converts a payload using the definition identified by engineId. The caller says which (no routing). */
-    public EngineResult convert(String engineId, byte[] payload, boolean binaryIn, String from, String to) {
-        return convert(engineId, payload, binaryIn, from, to, false);
-    }
-
-    /**
-     * Converts between UPER, WER, JER, XER and APL (raw APL text: rebuilt over minimal on input). With {@code withApl}
-     * the raw APL of the message comes along with the output.
-     */
-    public EngineResult convert(String engineId, byte[] payload, boolean binaryIn, String from, String to, boolean withApl) {
-        CachedDef cd = access(engineId);
-        if (cd == null)
-            return EngineResult.engineNotFound(engineId);
-        boolean aplIn = isApl(from), aplOut = isApl(to);
-        Encoding fromEnc = aplIn ? null : encoding(from);
-        Encoding toEnc = aplOut ? null : encoding(to);
-        if ((!aplIn && fromEnc == null) || (!aplOut && toEnc == null))
-            return EngineResult.decodeError("unsupported format conversion: " + from + " -> " + to);
-        try {
-            i.Sequence seq;
-            if (aplIn) {
-                if (binaryIn)
-                    return EngineResult.decodeError("APL is text, not binary");
-                Apl.Result r = Apl.apply(minimal(cd), Apl.split(new String(payload, StandardCharsets.UTF_8)),
-                        () -> minimal(cd), this::initialize);
-                seq = r.message();
-                checkExtensions(r, toEnc);
-            } else {
-                Payload in = binaryIn
-                        ? Payload.create(payload, fromEnc)
-                        : Payload.create(new String(payload, StandardCharsets.UTF_8), fromEnc);
-                seq = cd.factory.get();
-                try {
-                    seq = mapp.get().decode(seq, in);
-                } catch (WindException | RuntimeException e) {
-                    return EngineResult.decodeError(decodeFailure(cd, in, fromEnc, e));
-                }
-            }
-            return output(seq, toEnc, withApl);
-        } catch (Apl.AplException e) {
-            return EngineResult.aplError(e);
-        } catch (WindException | RuntimeException e) {
-            return EngineResult.decodeError(clean(e));
-        }
-    }
-
     /** The message in {@code enc} (null = APL), plus its raw APL when asked. */
     private EngineResult output(i.Sequence seq, Encoding enc, boolean withApl) throws WindException {
         if (enc == null)
@@ -323,46 +277,6 @@ public class EngineService {
         return null;
     }
 
-    // ---------------- generate ----------------
-
-    /**
-     * Generates a message: the base ({@code minimal}/{@code random}/{@code full}, or a payload to modify), then the
-     * sticky fixups (not over a payload), then the one-shot overrides (APL lines; they win over the fixups).
-     */
-    public EngineResult generate(String engineId, GenerateOptions opts) {
-        CachedDef cd = access(engineId);
-        if (cd == null)
-            return EngineResult.engineNotFound(engineId);
-        try {
-            boolean aplOut = isApl(opts.format);
-            Encoding enc = aplOut ? null : encoding(opts.format);
-            if (!aplOut && enc == null)
-                enc = Encoding.UPER;
-            String base = opts.base != null && !opts.base.isBlank() ? opts.base.trim()
-                    : opts.content != null && !opts.content.isBlank() ? opts.content.trim() : "minimal";
-            i.Sequence seq = cd.factory.get();
-            boolean payloadBase = false;
-            switch (base.toLowerCase(java.util.Locale.ROOT)) {
-                case "minimal" -> seq = mapp.get().initialize(seq);
-                case "random" -> seq = mapp.get().randomize(seq, RandomSize.SMALL);
-                case "full" -> new a.codecs.RandomDecoder(RandomSize.SMALL).full(true).get(seq);
-                default -> {
-                    seq = decodeBase(cd, base);
-                    payloadBase = true;
-                }
-            }
-            if (!payloadBase)
-                seq = Apl.apply(seq, cd.fixups, () -> minimal(cd), this::initialize).message();   // sticky
-            Apl.Result r = Apl.apply(seq, opts.getOverrides(), () -> minimal(cd), this::initialize);  // one-shot
-            checkExtensions(r, enc);
-            return output(r.message(), enc, opts.withApl);
-        } catch (Apl.AplException e) {
-            return EngineResult.aplError(e);
-        } catch (WindException | RuntimeException e) {
-            return EngineResult.decodeError(clean(e));
-        }
-    }
-
     // ---------------- run ----------------
 
     private static final java.util.Set<String> CREATE = java.util.Set.of("minimal", "random", "full");
@@ -453,27 +367,6 @@ public class EngineService {
         if (path == null) return null;
         int dot = path.indexOf('.');
         return dot < 0 ? "" : path.substring(dot + 1);
-    }
-
-    /** A payload base with its encoding prefix ({@code uper:0202…}), decoded. */
-    private i.Sequence decodeBase(CachedDef cd, String base) throws WindException {
-        int colon = base.indexOf(':');
-        String prefix = colon < 0 ? "" : base.substring(0, colon).trim().toLowerCase(java.util.Locale.ROOT);
-        Encoding enc = switch (prefix) {
-            case "uper" -> Encoding.UPER;
-            case "wer" -> Encoding.WER;
-            case "jer" -> Encoding.JSON;
-            case "xer" -> Encoding.XML;
-            case "aper" -> throw new PathResolver.PathException("APER is not supported yet");
-            default -> throw new PathResolver.PathException("base must be minimal, random, full or a payload with its "
-                    + "encoding prefix (uper:, wer:, jer:, xer:), got '" + (base.length() > 40 ? base.substring(0, 40) + "…" : base) + "'");
-        };
-        Payload in = Payload.create(base.substring(colon + 1).trim(), enc);
-        try {
-            return mapp.get().decode(cd.factory.get(), in);
-        } catch (WindException | RuntimeException e) {
-            throw new PathResolver.PathException("the base payload does not decode: " + decodeFailure(cd, in, enc, e));
-        }
     }
 
     /** A fresh message with minimal values (the base raw APL rebuilds on). */

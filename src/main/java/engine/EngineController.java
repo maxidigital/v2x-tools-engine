@@ -45,21 +45,6 @@ public class EngineController {
         }
     }
 
-    /** Convert a payload (binary UPER via octet-stream, or hex/json/xml/APL text). Typed result; {@code withApl} adds the raw APL. */
-    @PostMapping("/convert")
-    public ResponseEntity<?> convert(
-            @RequestHeader("X-Engine-Id") String engineId,
-            @RequestParam String from,
-            @RequestParam String to,
-            @RequestParam(defaultValue = "false") boolean withApl,
-            @RequestHeader(value = "Content-Type", required = false) String contentType,
-            @RequestHeader(value = "Accept", required = false) String accept,
-            @RequestBody byte[] payload) {
-        boolean binaryIn = contentType != null && contentType.toLowerCase().contains("octet-stream");
-        EngineResult r = engine.convert(engineId, payload, binaryIn, from, to, withApl);
-        return respond(r, to, wantsBinary(accept));
-    }
-
     /**
      * Bit-level breakdown of a UPER payload (hex text, or binary via octet-stream). Typed result; {@code data} is
      * the breakdown JSON. A malformed payload still answers {@code ok} with the partial breakdown + its error.
@@ -74,21 +59,9 @@ public class EngineController {
         return ResponseEntity.ok(engine.diagnose(engineId, payload, binaryIn, from));
     }
 
-    /** Generate a message. Body = GenerateOptions (format, base, overrides as APL lines, withApl). Typed result. */
-    @PostMapping("/generate")
-    public ResponseEntity<?> generate(
-            @RequestHeader("X-Engine-Id") String engineId,
-            @RequestHeader(value = "Accept", required = false) String accept,
-            @RequestBody(required = false) GenerateOptions opts) {
-        if (opts == null)
-            opts = new GenerateOptions();
-        EngineResult r = engine.generate(engineId, opts);
-        return respond(r, opts.format, wantsBinary(accept));
-    }
-
     /**
      * The one operation: {@code {create | payload+from, commands?, to, withApl?, diagnose?}} → typed result (see
-     * {@link RunOptions}). Replaces convert and generate (they stay until the hub no longer calls them).
+     * {@link RunOptions}). (Replaced convert and generate, 2026-11-29.)
      */
     @PostMapping("/run")
     public ResponseEntity<?> run(
