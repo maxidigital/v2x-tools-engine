@@ -86,6 +86,19 @@ public class EngineController {
         return respond(r, opts.format, wantsBinary(accept));
     }
 
+    /**
+     * The one operation: {@code {create | payload+from, commands?, to, withApl?, diagnose?}} → typed result (see
+     * {@link RunOptions}). Replaces convert and generate (they stay until the hub no longer calls them).
+     */
+    @PostMapping("/run")
+    public ResponseEntity<?> run(
+            @RequestHeader("X-Engine-Id") String engineId,
+            @RequestHeader(value = "Accept", required = false) String accept,
+            @RequestBody(required = false) RunOptions opts) {
+        EngineResult r = engine.run(engineId, opts);
+        return respond(r, opts == null ? null : opts.to, wantsBinary(accept));
+    }
+
     /** The set paths matching a search: body = the query text. Typed result; data = the hits, one per line. */
     @PostMapping("/paths")
     public ResponseEntity<?> paths(@RequestHeader("X-Engine-Id") String engineId, @RequestBody(required = false) String query) {

@@ -21,6 +21,16 @@ public class EngineResult {
     private String error;
     private String apl;
     private java.util.List<Apl.LineError> errors;
+    private String failurePath;
+    private Integer failureBit;
+    private Object diagnose;
+
+    /** Where a payload failed to decode (path without the root type, bit) and, if asked, the breakdown so far. */
+    void failure(String path, Integer bit, Object diagnose) {
+        this.failurePath = path;
+        this.failureBit = bit;
+        this.diagnose = diagnose;
+    }
 
     public static EngineResult ok(String data) {
         EngineResult r = new EngineResult();
@@ -66,4 +76,7 @@ public class EngineResult {
     public String getError() { return error; }
     public String getApl() { return apl; }
     public java.util.List<Apl.LineError> getErrors() { return errors; }
+    public String getFailurePath() { return failurePath; }
+    public Integer getFailureBit() { return failureBit; }
+    public Object getDiagnose() { return diagnose; }
 }
