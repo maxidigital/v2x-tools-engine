@@ -271,42 +271,21 @@ final class PathResolver {
         }
     }
 
-    private static final java.util.regex.Pattern NUMBER_UNIT =
-            java.util.regex.Pattern.compile("(-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\s*(\\S.*)?");
-
     /**
-     * The framework's scaled number (an INTEGER with an {@code @unit}, e.g. Latitude: 1E-7 degree). A plain integer
-     * is the encoded value, as JER shows it ({@code 413875000}); a number followed by its unit is the physical value
-     * ({@code 41.3875 degree}), converted with the unit's step. JER and UPER always carry the encoded integer.
+     * The framework's scaled number (an INTEGER with an {@code @unit}, e.g. Latitude: 1E-7 degree): raw APL carries the
+     * encoded integer, as JER shows it ({@code 413875000}). Physical values with their unit are rich APL: the hub's
+     * translator converts them before the engine (APL step 6, 2026-11-29).
      */
     private static void setReal(i.Double<?> d, Object value, String path) {
         String v = value.toString().trim();
         a.generic.GenericDouble g = d instanceof a.generic.GenericDouble ? (a.generic.GenericDouble) d : null;
-        String unit = g == null ? null : g.unitName();
-        java.util.regex.Matcher m = NUMBER_UNIT.matcher(v);
-        if (!m.matches())
-            throw new PathException("expected a number for '" + path + "', got '" + v + "'" + unitHint(g));
-        String num = m.group(1);
-        String given = m.group(2);
-        if (given == null) {
-            try {
-                ((i.Value) d).longValue(Long.parseLong(num));
-            } catch (NumberFormatException ex) {
-                throw new PathException("'" + v + "' for '" + path + "': a plain number is the encoded integer"
-                        + unitHint(g));
-            }
-            return;
+        try {
+            ((i.Value) d).longValue(Long.parseLong(v));
+        } catch (NumberFormatException ex) {
+            throw new PathException("expected the encoded integer for '" + path + "', got '" + v + "'"
+                    + (g != null && g.unitName() != null ? " (one encoded step = " + g.unitStep() + " "
+                    + g.unitName().trim().replaceAll("[.;,:]+$", "") + "; a value with its unit is converted by the hub)" : ""));
         }
-        if (unit == null)
-            throw new PathException("'" + path + "' has no unit: give the encoded integer, got '" + v + "'");
-        double x = Double.parseDouble(num);
-        if (!sameUnit(given, unit)) {
-            Double factor = Units.factor(given, unit);
-            if (factor == null)
-                throw new PathException("'" + path + "' is in " + unit + ", got '" + given.trim() + "'" + unitHint(g));
-            x *= factor;
-        }
-        ((i.Value) d).longValue(Math.round(x / g.unitStep()));
     }
 
     /**
@@ -372,17 +351,7 @@ final class PathResolver {
         return sb.toString();
     }
 
-    /** Case and trailing punctuation ignored: ASN.1 comments write "degree per second." */
-    private static boolean sameUnit(String a, String b) {
-        java.util.function.Function<String, String> n = x -> x.trim().replaceAll("[.;,:]+$", "").trim();
-        return n.apply(a).equalsIgnoreCase(n.apply(b));
-    }
 
-    private static String unitHint(a.generic.GenericDouble g) {
-        if (g == null || g.unitName() == null) return "";
-        String u = g.unitName().trim().replaceAll("[.;,:]+$", "");
-        return "; or the value with its unit, e.g. '12.5 " + u + "' (one encoded step = " + g.unitStep() + " " + u + ")";
-    }
 
     /**
      * '0'/'1' characters, as JER shows them ({@code "10"}), optionally as ASN.1 {@code '10'B}; or the named bits to

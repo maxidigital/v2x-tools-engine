@@ -378,19 +378,6 @@ public class EngineService {
         }
     }
 
-    /** The set paths of the message matching {@code query} (fields, CHOICE alternatives, named values). */
-    public EngineResult paths(String engineId, String query) {
-        CachedDef cd = access(engineId);
-        if (cd == null)
-            return EngineResult.engineNotFound(engineId);
-        try {
-            i.Sequence seq = mapp.get().initialize(cd.factory.get());
-            return EngineResult.ok(SchemaPaths.find(seq, query));
-        } catch (WindException | RuntimeException e) {
-            return EngineResult.decodeError(clean(e));
-        }
-    }
-
     /** What a path brings into existence gets minimal values (mandatory parts present, lists at their minimum). */
     private void initialize(i.Element e) {
         try {
